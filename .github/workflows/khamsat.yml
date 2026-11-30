@@ -40,6 +40,10 @@ jobs:
       - if: steps.telegram-credentials.outputs.configured == 'true'
         run: pip install -r requirements.txt
 
+      - name: Install Chromium
+        if: steps.telegram-credentials.outputs.configured == 'true'
+        run: playwright install --with-deps chromium
+
       - name: Run bot
         if: steps.telegram-credentials.outputs.configured == 'true'
         env:
