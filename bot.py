@@ -83,10 +83,43 @@ def save_seen(ids):
 
 
 # ---------- جلب الصفحات ----------
+_pw = {}
+
+
+def _browser_get(url):
+    """بيفتح الصفحة بمتصفح حقيقي (Chromium) عشان يعدّي تحدي JavaScript بتاع الموقع."""
+    if "ctx" not in _pw:
+        from playwright.sync_api import sync_playwright
+
+        _pw["p"] = sync_playwright().start()
+        _pw["browser"] = _pw["p"].chromium.launch()
+        _pw["ctx"] = _pw["browser"].new_context(
+            user_agent=HEADERS["User-Agent"], locale="ar-EG", extra_http_headers={"Accept-Language": HEADERS["Accept-Language"]}
+        )
+    page = _pw["ctx"].new_page()
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        # لو فيه تحدي، نستنى لحد ما المحتوى الحقيقي يظهر
+        for _ in range(15):
+            html_ = page.content()
+            if "/community/" in html_ and len(html_) > 5000:
+                return html_
+            page.wait_for_timeout(1000)
+        return page.content()
+    finally:
+        page.close()
+
+
 def get(url):
-    r = requests.get(url, headers=HEADERS, timeout=30)
-    r.raise_for_status()
-    return r.text
+    """requests الأول (أسرع)، ولو الرد فاضي أو متحجب نحوّل للمتصفح."""
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=30)
+        if r.status_code == 200 and len(r.text) > 5000:
+            return r.text
+        print(f"requests -> {r.status_code}, {len(r.text)} chars; بحوّل للمتصفح")
+    except requests.RequestException as e:
+        print(f"requests فشل: {e}; بحوّل للمتصفح")
+    return _browser_get(url)
 
 
 RAW_HREF = re.compile(r"/community/requests/(\d+)-([^\"'\s<>\\?#]+)")
@@ -94,9 +127,8 @@ RAW_HREF = re.compile(r"/community/requests/(\d+)-([^\"'\s<>\\?#]+)")
 
 def list_requests():
     """بترجّع [(id, title, url)] بالترتيب من الأحدث للأقدم."""
-    r = requests.get(LIST_URL, headers=HEADERS, timeout=30)
-    print(f"GET {LIST_URL} -> {r.status_code}, {len(r.text)} chars, final url: {r.url}")
-    page = r.text
+    page = get(LIST_URL)
+    print(f"الصفحة: {len(page)} حرف")
     soup = BeautifulSoup(page, "html.parser")
     found, ids = [], set()
 
