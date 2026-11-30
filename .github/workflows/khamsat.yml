@@ -53,9 +53,11 @@ jobs:
         run: python bot.py
 
       - name: Save state
-        if: steps.telegram-credentials.outputs.configured == 'true'
+        # always(): نحفظ عدد مرات الفشل حتى لو البوت فشل
+        if: ${{ always() && steps.telegram-credentials.outputs.configured == 'true' }}
         run: |
           git config user.name "khamsat-bot"
           git config user.email "khamsat-bot@users.noreply.github.com"
           git add seen.json
+          if [ -f health.json ]; then git add health.json; fi
           git diff --staged --quiet || (git commit -m "update seen" && git push)

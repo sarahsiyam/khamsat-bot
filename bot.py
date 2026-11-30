@@ -7,6 +7,7 @@
   TELEGRAM_CHAT_ID رقم الشات بتاعك                    (إجباري)
   KEYWORDS         كلمات مفصولة بفاصلة، افتراضي: تصميم,مونتاج   (اختياري)
   MAX_NEW          أقصى عدد طلبات جديدة تتعالج في التشغيلة، افتراضي 25 (اختياري)
+  FAIL_ALERT_AFTER عدد مرات الفشل المتتالية قبل ما يبعتلك تنبيه، افتراضي 3 (اختياري)
 """
 import html
 import json
@@ -34,6 +35,8 @@ KEYWORDS = [
     if k.strip()
 ]
 MAX_NEW = int(os.environ.get("MAX_NEW", "25"))
+FAIL_ALERT_AFTER = int(os.environ.get("FAIL_ALERT_AFTER") or "3")
+HEALTH_FILE = Path(__file__).with_name("health.json")
 
 HEADERS = {
     "User-Agent": (
@@ -80,6 +83,26 @@ def load_seen():
 
 def save_seen(ids):
     SEEN_FILE.write_text(json.dumps(ids[-SEEN_LIMIT:], ensure_ascii=False), encoding="utf-8")
+
+
+# ---------- حالة صحة البوت (عدد مرات الفشل المتتالية) ----------
+class BotError(Exception):
+    """فشل متوقع في جلب أو قراءة صفحات خمسات."""
+
+
+def load_health():
+    default = {"fails": 0, "alerted": False}
+    if HEALTH_FILE.exists():
+        try:
+            data = json.loads(HEALTH_FILE.read_text(encoding="utf-8"))
+            return {**default, **data}
+        except json.JSONDecodeError:
+            pass
+    return default
+
+
+def save_health(health):
+    HEALTH_FILE.write_text(json.dumps(health, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------- جلب الصفحات ----------
@@ -210,10 +233,7 @@ def build_message(title, desc):
 
 
 # ---------- التشغيل ----------
-def main():
-    if not TOKEN or not CHAT_ID:
-        sys.exit("لازم تضبط TELEGRAM_TOKEN و TELEGRAM_CHAT_ID")
-
+def run():
     seen = load_seen()
     first_run = seen is None
     seen = seen or []
@@ -221,7 +241,7 @@ def main():
 
     items = list_requests()
     if not items:
-        sys.exit("ملقيتش أي طلبات في الصفحة. غالباً الموقع غيّر شكله أو حظر الطلب.")
+        raise BotError("ملقيتش أي طلبات في الصفحة. غالباً الموقع غيّر شكله أو حظر الطلب.")
 
     new_items = [it for it in items if it[0] not in seen_set]
 
@@ -241,7 +261,7 @@ def main():
     for rid, title, url in reversed(new_items[:MAX_NEW]):
         try:
             full_title, desc = request_details(url)
-        except requests.RequestException as e:
+        except Exception as e:  # requests أو Playwright
             print(f"تعذر جلب تفاصيل {url}: {e}", file=sys.stderr)
             full_title, desc = title, ""
             time.sleep(1)
@@ -259,6 +279,53 @@ def main():
 
     save_seen(seen)
     print(f"طلبات جديدة: {len(new_items)} | اتبعت: {sent}")
+
+
+def main():
+    if not TOKEN or not CHAT_ID:
+        sys.exit("لازم تضبط TELEGRAM_TOKEN و TELEGRAM_CHAT_ID")
+
+    health = load_health()
+    before = dict(health)
+    failed = False
+
+    try:
+        run()
+    except Exception as e:
+        failed = True
+        health["fails"] += 1
+        reason = str(e).strip() or type(e).__name__
+        print(f"فشل التشغيل ({health['fails']} متتالي): {reason}", file=sys.stderr)
+
+        if health["fails"] >= FAIL_ALERT_AFTER and not health["alerted"]:
+            minutes = health["fails"] * 10
+            try:
+                send_telegram(
+                    "⚠️ <b>بوت خمسات واقف</b>\n\n"
+                    f"فشل {health['fails']} مرات ورا بعض (حوالي {minutes} دقيقة).\n"
+                    f"السبب: {html.escape(reason[:300])}\n\n"
+                    "غالباً خمسات غيّرت شكل الصفحة أو حجبت الطلبات. "
+                    "مش هتوصلك طلبات جديدة لحد ما يتصلح. "
+                    "هبعتلك رسالة تانية أول ما يرجع يشتغل."
+                )
+                health["alerted"] = True
+            except Exception as te:
+                print(f"تعذر إرسال التنبيه: {te}", file=sys.stderr)
+    else:
+        # نجح: لو كنا بعتنا تنبيه قبل كده نبلّغ إنه رجع يشتغل
+        health["fails"] = 0
+        if health["alerted"]:
+            try:
+                send_telegram("✅ بوت خمسات رجع يشتغل تاني.")
+                health["alerted"] = False
+            except Exception as te:
+                # نسيب alerted = True عشان نحاول نبعتها في التشغيلة الجاية
+                print(f"تعذر إرسال رسالة الرجوع: {te}", file=sys.stderr)
+
+    if health != before:
+        save_health(health)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
