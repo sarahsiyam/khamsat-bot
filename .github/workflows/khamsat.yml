@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "*/10 * * * *"   # كل 10 دقايق (GitHub ممكن يتأخر كام دقيقة)
   workflow_dispatch:          # تشغيل يدوي من تبويب Actions
+    inputs:
+      check_ages:
+        description: "فحص بس: اطبع عمر كل طلب في اللوج من غير إرسال أو تغيير حالة"
+        type: boolean
+        default: false
 
 permissions:
   contents: write             # عشان البوت يحفظ seen.json
@@ -49,6 +54,7 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CHECK_AGES: ${{ inputs.check_ages }}
         run: python bot.py
 
       - name: Save state

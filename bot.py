@@ -9,6 +9,7 @@
   MAX_NEW          أقصى عدد طلبات جديدة تتعالج في التشغيلة، افتراضي 25 (اختياري)
   FAIL_ALERT_AFTER عدد مرات الفشل المتتالية قبل ما يبعتلك تنبيه، افتراضي 3 (اختياري)
   MAX_AGE_HOURS    أقصى عمر للطلب بالساعات، الأقدم منه بيتعدّى. افتراضي 6، و0 = من غير حد (اختياري)
+  CHECK_AGES       لو true بيطبع عمر كل طلب في القايمة من غير ما يبعت أو يغيّر حاجة (للفحص بس)
 """
 import html
 import json
@@ -120,11 +121,11 @@ def parse_age_hours(text: str):
     return hours
 
 
-def card_age_hours(a):
+def card_text(a):
     """
-    عمر الطلب من كارت القايمة ("حازم ه. منذ 3 ساعات و5 دقائق").
-    بنطلع من رابط الطلب لأكبر عنصر فيه طلب واحد بس (الكارت)، ونقرا أول "منذ X" فيه
-    بعد ما نشيل عنوان الطلب و"آخر تفاعل منذ ...". بترجّع None لو معرفتش.
+    نص كارت الطلب في القايمة ("حازم ه. منذ 3 ساعات و5 دقائق") بعد ما نشيل عنوان الطلب
+    و"آخر تفاعل منذ ...". بنطلع من رابط الطلب لأكبر عنصر فيه طلب واحد بس (الكارت).
+    بترجّع None لو معرفتش نحدد الكارت.
     """
     node, card = a, None
     for _ in range(6):
@@ -145,7 +146,11 @@ def card_age_hours(a):
     title = normalize(a.get_text(" ", strip=True)).translate(_AR_DIGITS)
     if title:
         text = text.replace(title, " ", 1)
-    return parse_age_hours(_LAST_ACTIVITY.sub(" ", text))
+    return re.sub(r"\s+", " ", _LAST_ACTIVITY.sub(" ", text)).strip()
+
+
+# كروت القايمة اللي معرفناش نقرا عمرها (للفحص بس): {id: بداية نص الكارت}
+UNREAD_CARDS = {}
 
 
 def published_age_hours(soup):
@@ -269,7 +274,11 @@ def list_requests():
             continue
         ids.add(rid)
         url = a["href"] if a["href"].startswith("http") else BASE + a["href"]
-        found.append((rid, title, url.split("?")[0], card_age_hours(a)))
+        text = card_text(a)
+        age = parse_age_hours(text) if text is not None else None
+        if age is None:
+            UNREAD_CARDS[rid] = (text or "")[:300]
+        found.append((rid, title, url.split("?")[0], age))
 
     # 2) احتياطي: لو الروابط جوه JSON/سكريبت، نلقطها من النص الخام ونطلّع العنوان من الـ slug
     if not found:
@@ -412,7 +421,30 @@ def run():
     print(f"طلبات جديدة: {len(new_items)} | اتبعت: {sent} | قديمة اتعدّت: {too_old}")
 
 
+def check_ages():
+    """وضع فحص: بيطبع عمر كل طلب في القايمة وهل كان هيتبعت، من غير إرسال ولا تغيير حالة."""
+    items = list_requests()
+    if not items:
+        sys.exit("ملقيتش أي طلبات في الصفحة.")
+    unread = 0
+    print(f"\nحد العمر: {MAX_AGE_HOURS:g} ساعة\n")
+    for rid, title, _, age in items:
+        if age is None:
+            unread += 1
+            verdict, shown = "؟ معرفتش أقرا العمر", "    ؟"
+        else:
+            verdict = "يتعدّى" if MAX_AGE_HOURS > 0 and age > MAX_AGE_HOURS else "يتبعت"
+            shown = f"{age:7.2f}"
+        print(f"{rid} | {shown} ساعة | {verdict} | {title[:50]}")
+    print(f"\nالإجمالي: {len(items)} طلب | معرفتش أقرا عمر: {unread}")
+    for rid, snippet in list(UNREAD_CARDS.items())[:3]:
+        print(f"\nنص كارت {rid} (عشان نشوف ليه معرفتش أقراه):\n{snippet}")
+
+
 def main():
+    if os.environ.get("CHECK_AGES", "").strip().lower() in ("1", "true", "yes"):
+        check_ages()
+        return
     if not TOKEN or not CHAT_ID:
         sys.exit("لازم تضبط TELEGRAM_TOKEN و TELEGRAM_CHAT_ID")
 
