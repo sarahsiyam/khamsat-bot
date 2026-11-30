@@ -5,7 +5,7 @@
 المتغيرات البيئية (تتضبط كـ Secrets في GitHub):
   TELEGRAM_TOKEN   توكن البوت من @BotFather          (إجباري)
   TELEGRAM_CHAT_ID رقم الشات بتاعك                    (إجباري)
-  KEYWORDS         كلمات مفصولة بفاصلة، افتراضي: تصميم,مونتاج   (اختياري)
+  KEYWORDS         كلمات مفصولة بفاصلة للفلترة. لو فاضي (الافتراضي) كل الطلبات بتوصل   (اختياري)
   MAX_NEW          أقصى عدد طلبات جديدة تتعالج في التشغيلة، افتراضي 25 (اختياري)
   FAIL_ALERT_AFTER عدد مرات الفشل المتتالية قبل ما يبعتلك تنبيه، افتراضي 3 (اختياري)
 """
@@ -31,7 +31,7 @@ CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 # "or" مش default في get(): الـ Secret لو مش متضاف بيوصل كنص فاضي مش None
 KEYWORDS = [
     k.strip()
-    for k in (os.environ.get("KEYWORDS") or "تصميم,مونتاج").replace("،", ",").split(",")
+    for k in (os.environ.get("KEYWORDS") or "").replace("،", ",").split(",")
     if k.strip()
 ]
 MAX_NEW = int(os.environ.get("MAX_NEW", "25"))
