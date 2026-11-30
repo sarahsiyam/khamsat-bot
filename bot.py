@@ -99,7 +99,9 @@ _PART = rf"(?:\d+\s*)?(?:{_UNIT_RE})"
 # "منذ 11 يوم و5 ساعات" / "منذ ساعتين" / "منذ 3 ساعات و20 دقيقة"
 _AGO_RE = re.compile(rf"منذ\s+({_PART}(?:\s*و\s*{_PART})*)")
 _PART_RE = re.compile(rf"(\d+)?\s*({_UNIT_RE})")
-_JUST_NOW = re.compile(r"منذ\s+(?:لحظات|لحظه|قليل)|الان\b|حالي[اً]?\b")
+_JUST_NOW = re.compile(r"منذ\s+(?:لحظات|لحظه|قليل)")
+# "آخر تفاعل منذ ساعتين": ده وقت آخر رد مش وقت نشر الطلب، فبنشيله قبل ما نقرا العمر
+_LAST_ACTIVITY = re.compile(rf"اخر\s*تفاعل\s*منذ\s+{_PART}(?:\s*و\s*{_PART})*")
 
 
 def parse_age_hours(text: str):
@@ -116,6 +118,34 @@ def parse_age_hours(text: str):
                 hours += (int(num) if num else default_count) * per_hour
                 break
     return hours
+
+
+def card_age_hours(a):
+    """
+    عمر الطلب من كارت القايمة ("حازم ه. منذ 3 ساعات و5 دقائق").
+    بنطلع من رابط الطلب لأكبر عنصر فيه طلب واحد بس (الكارت)، ونقرا أول "منذ X" فيه
+    بعد ما نشيل عنوان الطلب و"آخر تفاعل منذ ...". بترجّع None لو معرفتش.
+    """
+    node, card = a, None
+    for _ in range(6):
+        node = node.parent
+        if node is None or node.name in ("body", "html"):
+            break
+        rids = {
+            m.group(1)
+            for h in node.find_all("a", href=True)
+            if (m := REQUEST_HREF.search(h["href"]))
+        }
+        if len(rids) > 1:
+            break
+        card = node
+    if card is None:
+        return None
+    text = normalize(card.get_text(" ", strip=True)).translate(_AR_DIGITS)
+    title = normalize(a.get_text(" ", strip=True)).translate(_AR_DIGITS)
+    if title:
+        text = text.replace(title, " ", 1)
+    return parse_age_hours(_LAST_ACTIVITY.sub(" ", text))
 
 
 def published_age_hours(soup):
@@ -222,7 +252,7 @@ RAW_HREF = re.compile(r"/community/requests/(\d+)-([^\"'\s<>\\?#]+)")
 
 
 def list_requests():
-    """بترجّع [(id, title, url)] بالترتيب من الأحدث للأقدم."""
+    """بترجّع [(id, title, url, age_hours أو None)]. ترتيب الصفحة حسب آخر تفاعل مش حسب النشر."""
     page = get(LIST_URL)
     print(f"الصفحة: {len(page)} حرف")
     soup = BeautifulSoup(page, "html.parser")
@@ -239,7 +269,7 @@ def list_requests():
             continue
         ids.add(rid)
         url = a["href"] if a["href"].startswith("http") else BASE + a["href"]
-        found.append((rid, title, url.split("?")[0]))
+        found.append((rid, title, url.split("?")[0], card_age_hours(a)))
 
     # 2) احتياطي: لو الروابط جوه JSON/سكريبت، نلقطها من النص الخام ونطلّع العنوان من الـ slug
     if not found:
@@ -249,7 +279,7 @@ def list_requests():
                 continue
             ids.add(rid)
             title = unquote(slug).replace("-", " ").strip()
-            found.append((rid, title, f"{BASE}/community/requests/{rid}-{slug}"))
+            found.append((rid, title, f"{BASE}/community/requests/{rid}-{slug}", None))
         found.sort(key=lambda it: int(it[0]), reverse=True)
 
     if not found:
@@ -333,15 +363,31 @@ def run():
 
     sent = 0
     too_old = 0
-    # من الأقدم للأحدث عشان الترتيب في تليجرام يبقى صح
-    for rid, title, url in reversed(new_items[:MAX_NEW]):
+
+    # ترتيب الصفحة حسب آخر تفاعل: طلب قديم ممكن يطلع فوق لو حد رد عليه. فنفلتر بالعمر
+    # من القايمة الأول (قبل حد MAX_NEW عشان القديم مياخدش أماكن الجديد)
+    fresh = []
+    for item in new_items:
+        list_age = item[3]
+        if MAX_AGE_HOURS > 0 and list_age is not None and list_age > MAX_AGE_HOURS:
+            too_old += 1
+            print(f"تعدّيت {item[2]}: عمره {list_age:.2f} ساعة")
+            seen.append(item[0])
+        else:
+            fresh.append(item)
+
+    # الأحدث الأول عشان حد MAX_NEW، ونعالجهم من الأقدم للأحدث عشان الترتيب في تليجرام يبقى صح
+    fresh.sort(key=lambda it: int(it[0]), reverse=True)
+    for rid, title, url, list_age in reversed(fresh[:MAX_NEW]):
         try:
-            full_title, desc, age = request_details(url)
+            full_title, desc, page_age = request_details(url)
         except Exception as e:  # requests أو Playwright
             print(f"تعذر جلب تفاصيل {url}: {e}", file=sys.stderr)
-            full_title, desc, age = title, "", None
+            full_title, desc, page_age = title, "", None
             time.sleep(1)
         full_title = full_title or title
+        # عمر القايمة هو الأساس، وصفحة الطلب احتياطي
+        age = list_age if list_age is not None else page_age
 
         # طلب قديم غالباً اتقدّم عليه واتقفل، فنتعداه (ويتسجّل متشاف)
         if MAX_AGE_HOURS > 0 and age is not None and age > MAX_AGE_HOURS:
@@ -359,8 +405,8 @@ def run():
         seen.append(rid)
 
     # أي طلبات زيادة عن الحد نعتبرها متشافة برضه
-    for rid, _, _ in new_items[MAX_NEW:]:
-        seen.append(rid)
+    for item in fresh[MAX_NEW:]:
+        seen.append(item[0])
 
     save_seen(seen)
     print(f"طلبات جديدة: {len(new_items)} | اتبعت: {sent} | قديمة اتعدّت: {too_old}")
