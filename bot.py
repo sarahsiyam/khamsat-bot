@@ -8,6 +8,7 @@
   KEYWORDS         كلمات مفصولة بفاصلة للفلترة. لو فاضي (الافتراضي) كل الطلبات بتوصل   (اختياري)
   MAX_NEW          أقصى عدد طلبات جديدة تتعالج في التشغيلة، افتراضي 25 (اختياري)
   FAIL_ALERT_AFTER عدد مرات الفشل المتتالية قبل ما يبعتلك تنبيه، افتراضي 3 (اختياري)
+  MAX_AGE_HOURS    أقصى عمر للطلب بالساعات، الأقدم منه بيتعدّى. افتراضي 6، و0 = من غير حد (اختياري)
 """
 import html
 import json
@@ -15,6 +16,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -36,6 +38,7 @@ KEYWORDS = [
 ]
 MAX_NEW = int(os.environ.get("MAX_NEW", "25"))
 FAIL_ALERT_AFTER = int(os.environ.get("FAIL_ALERT_AFTER") or "3")
+MAX_AGE_HOURS = float(os.environ.get("MAX_AGE_HOURS") or "6")
 HEALTH_FILE = Path(__file__).with_name("health.json")
 
 HEADERS = {
@@ -69,6 +72,76 @@ def matches(text: str) -> bool:
         return True
     t = normalize(text)
     return any(k in t for k in NORM_KEYWORDS)
+
+
+# ---------- عمر الطلب ("تاريخ النشر: منذ 11 يوم و5 ساعات") ----------
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+# (الوحدة المطبّعة، قيمتها بالساعات). المثنى (ساعتين/يومين...) معناه 2 من غير رقم.
+# الترتيب مهم: الأطول الأول عشان "ساعتين" متتقرأش "ساع" + حاجة.
+_UNITS = [
+    (r"ثانيه|ثواني|ثوان", 1 / 3600, 1),
+    (r"دقيقتين", 1 / 60, 2),
+    (r"دقيقه|دقائق|دقايق", 1 / 60, 1),
+    (r"ساعتين", 1, 2),
+    (r"ساعات|ساعه", 1, 1),
+    (r"يومين", 24, 2),
+    (r"ايام|يوم", 24, 1),
+    (r"اسبوعين", 24 * 7, 2),
+    (r"اسابيع|اسبوع", 24 * 7, 1),
+    (r"شهرين", 24 * 30, 2),
+    (r"اشهر|شهور|شهر", 24 * 30, 1),
+    (r"سنتين", 24 * 365, 2),
+    (r"سنوات|سنه", 24 * 365, 1),
+]
+_UNIT_RE = "|".join(f"(?:{u})" for u, _, _ in _UNITS)
+_PART = rf"(?:\d+\s*)?(?:{_UNIT_RE})"
+# "منذ 11 يوم و5 ساعات" / "منذ ساعتين" / "منذ 3 ساعات و20 دقيقة"
+_AGO_RE = re.compile(rf"منذ\s+({_PART}(?:\s*و\s*{_PART})*)")
+_PART_RE = re.compile(rf"(\d+)?\s*({_UNIT_RE})")
+_JUST_NOW = re.compile(r"منذ\s+(?:لحظات|لحظه|قليل)|الان\b|حالي[اً]?\b")
+
+
+def parse_age_hours(text: str):
+    """بتحوّل نص زي "منذ 11 يوم و5 ساعات" لعدد ساعات. بترجّع None لو مفهمتش النص."""
+    t = normalize(text).translate(_AR_DIGITS)
+    t = re.sub(r"\s+", " ", t)
+    m = _AGO_RE.search(t)
+    if not m:
+        return 0.0 if _JUST_NOW.search(t) else None
+    hours = 0.0
+    for num, unit in _PART_RE.findall(m.group(1)):
+        for pattern, per_hour, default_count in _UNITS:
+            if re.fullmatch(pattern, unit):
+                hours += (int(num) if num else default_count) * per_hour
+                break
+    return hours
+
+
+def published_age_hours(soup):
+    """بتجيب عمر الطلب بالساعات من صفحته. بترجّع None لو معرفتش تحدده."""
+    # 1) تاريخ ISO دقيق لو الصفحة بتوفره (meta أو وسم <time>)
+    candidates = []
+    for name in ("article:published_time", "og:published_time", "datePublished"):
+        tag = soup.find("meta", attrs={"property": name}) or soup.find("meta", attrs={"name": name})
+        if tag and tag.get("content"):
+            candidates.append(tag["content"])
+    candidates += [t["datetime"] for t in soup.find_all("time", datetime=True)]
+    for value in candidates:
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max((datetime.now(timezone.utc) - dt).total_seconds() / 3600, 0.0)
+
+    # 2) النص الظاهر: "تاريخ النشر ... منذ X"
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    m = re.search(r"تاريخ\s*النشر\s*[:：]?\s*(.{0,60})", text)
+    if m:
+        return parse_age_hours(m.group(1))
+    return None
 
 
 # ---------- الحالة (الطلبات اللي اتبعتت قبل كده) ----------
@@ -189,7 +262,7 @@ def list_requests():
 
 
 def request_details(url):
-    """بترجّع (العنوان، الوصف) من صفحة الطلب نفسها."""
+    """بترجّع (العنوان، الوصف، العمر بالساعات أو None) من صفحة الطلب نفسها."""
     soup = BeautifulSoup(get(url), "html.parser")
 
     def meta(*names):
@@ -201,7 +274,7 @@ def request_details(url):
 
     title = meta("og:title") or (soup.h1.get_text(" ", strip=True) if soup.h1 else "")
     desc = meta("og:description", "description")
-    return title, desc
+    return title, desc, published_age_hours(soup)
 
 
 # ---------- تليجرام ----------
@@ -222,13 +295,15 @@ def send_telegram(text, url=None):
     r.raise_for_status()
 
 
-def build_message(title, desc):
+def build_message(title, desc, age_unknown=False):
     desc = (desc or "").strip()
     if len(desc) > 600:
         desc = desc[:600].rstrip() + "…"
     msg = f"🆕 <b>{html.escape(title)}</b>"
     if desc:
         msg += f"\n\n{html.escape(desc)}"
+    if age_unknown:
+        msg += "\n\n⚠️ معرفتش أحدد وقت نشر الطلب، فمتفلترش بالعمر."
     return msg
 
 
@@ -257,18 +332,28 @@ def run():
         return
 
     sent = 0
+    too_old = 0
     # من الأقدم للأحدث عشان الترتيب في تليجرام يبقى صح
     for rid, title, url in reversed(new_items[:MAX_NEW]):
         try:
-            full_title, desc = request_details(url)
+            full_title, desc, age = request_details(url)
         except Exception as e:  # requests أو Playwright
             print(f"تعذر جلب تفاصيل {url}: {e}", file=sys.stderr)
-            full_title, desc = title, ""
+            full_title, desc, age = title, "", None
             time.sleep(1)
         full_title = full_title or title
 
+        # طلب قديم غالباً اتقدّم عليه واتقفل، فنتعداه (ويتسجّل متشاف)
+        if MAX_AGE_HOURS > 0 and age is not None and age > MAX_AGE_HOURS:
+            too_old += 1
+            print(f"تعدّيت {url}: عمره {age:.1f} ساعة")
+            seen.append(rid)
+            continue
+
         if matches(f"{full_title} {desc} {title}"):
-            send_telegram(build_message(full_title, desc), url)
+            # لو معرفناش العمر نبعت الطلب برضه (أحسن من إنه يضيع) مع تنبيه صغير
+            unknown = MAX_AGE_HOURS > 0 and age is None
+            send_telegram(build_message(full_title, desc, unknown), url)
             sent += 1
             time.sleep(1)
         seen.append(rid)
@@ -278,7 +363,7 @@ def run():
         seen.append(rid)
 
     save_seen(seen)
-    print(f"طلبات جديدة: {len(new_items)} | اتبعت: {sent}")
+    print(f"طلبات جديدة: {len(new_items)} | اتبعت: {sent} | قديمة اتعدّت: {too_old}")
 
 
 def main():
