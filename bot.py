@@ -15,6 +15,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +27,12 @@ SEEN_LIMIT = 3000
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-KEYWORDS = [k.strip() for k in os.environ.get("KEYWORDS", "تصميم,مونتاج").split(",") if k.strip()]
+# "or" مش default في get(): الـ Secret لو مش متضاف بيوصل كنص فاضي مش None
+KEYWORDS = [
+    k.strip()
+    for k in (os.environ.get("KEYWORDS") or "تصميم,مونتاج").replace("،", ",").split(",")
+    if k.strip()
+]
 MAX_NEW = int(os.environ.get("MAX_NEW", "25"))
 
 HEADERS = {
@@ -83,10 +89,18 @@ def get(url):
     return r.text
 
 
+RAW_HREF = re.compile(r"/community/requests/(\d+)-([^\"'\s<>\\?#]+)")
+
+
 def list_requests():
     """بترجّع [(id, title, url)] بالترتيب من الأحدث للأقدم."""
-    soup = BeautifulSoup(get(LIST_URL), "html.parser")
+    r = requests.get(LIST_URL, headers=HEADERS, timeout=30)
+    print(f"GET {LIST_URL} -> {r.status_code}, {len(r.text)} chars, final url: {r.url}")
+    page = r.text
+    soup = BeautifulSoup(page, "html.parser")
     found, ids = [], set()
+
+    # 1) الروابط العادية في الصفحة
     for a in soup.find_all("a", href=True):
         m = REQUEST_HREF.search(a["href"])
         if not m:
@@ -98,6 +112,24 @@ def list_requests():
         ids.add(rid)
         url = a["href"] if a["href"].startswith("http") else BASE + a["href"]
         found.append((rid, title, url.split("?")[0]))
+
+    # 2) احتياطي: لو الروابط جوه JSON/سكريبت، نلقطها من النص الخام ونطلّع العنوان من الـ slug
+    if not found:
+        for m in RAW_HREF.finditer(page):
+            rid, slug = m.group(1), m.group(2)
+            if rid in ids:
+                continue
+            ids.add(rid)
+            title = unquote(slug).replace("-", " ").strip()
+            found.append((rid, title, f"{BASE}/community/requests/{rid}-{slug}"))
+        found.sort(key=lambda it: int(it[0]), reverse=True)
+
+    if not found:
+        # تشخيص: نطبع اللي رجع فعلاً عشان نعرف السبب (حظر، تحدي JavaScript، تغيير شكل)
+        title_tag = soup.title.get_text(strip=True) if soup.title else "(no title)"
+        print(f"title: {title_tag}")
+        print(f"'/community/requests' occurrences: {page.count('/community/requests')}")
+        print("body start:", re.sub(r"\s+", " ", page[:500]))
     return found
 
 
