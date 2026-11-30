@@ -1,0 +1,201 @@
+"""
+بوت متابعة طلبات خمسات (قسم "طلبات الخدمات غير الموجودة") وإرسال الجديد منها
+على تليجرام بعد فلترته بالكلمات المفتاحية.
+
+المتغيرات البيئية (تتضبط كـ Secrets في GitHub):
+  TELEGRAM_TOKEN   توكن البوت من @BotFather          (إجباري)
+  TELEGRAM_CHAT_ID رقم الشات بتاعك                    (إجباري)
+  KEYWORDS         كلمات مفصولة بفاصلة، افتراضي: تصميم,مونتاج   (اختياري)
+  MAX_NEW          أقصى عدد طلبات جديدة تتعالج في التشغيلة، افتراضي 25 (اختياري)
+"""
+import html
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+import requests
+from bs4 import BeautifulSoup
+
+BASE = "https://khamsat.com"
+LIST_URL = f"{BASE}/community/requests"
+SEEN_FILE = Path(__file__).with_name("seen.json")
+SEEN_LIMIT = 3000
+
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+KEYWORDS = [k.strip() for k in os.environ.get("KEYWORDS", "تصميم,مونتاج").split(",") if k.strip()]
+MAX_NEW = int(os.environ.get("MAX_NEW", "25"))
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "Accept-Language": "ar,en;q=0.8",
+}
+
+# رابط الطلب شكله: /community/requests/795448-عنوان-الطلب
+REQUEST_HREF = re.compile(r"/community/requests/(\d+)(?:-|$|/|\?)")
+
+
+# ---------- تطبيع النص العربي عشان المطابقة تكون مرنة ----------
+_DIACRITICS = re.compile(r"[\u0617-\u061A\u064B-\u0652\u0640]")
+
+
+def normalize(text: str) -> str:
+    text = _DIACRITICS.sub("", text or "")
+    text = re.sub("[إأآ]", "ا", text)
+    text = text.replace("ة", "ه").replace("ى", "ي")
+    return text.lower()
+
+
+NORM_KEYWORDS = [normalize(k) for k in KEYWORDS]
+
+
+def matches(text: str) -> bool:
+    if not NORM_KEYWORDS:
+        return True
+    t = normalize(text)
+    return any(k in t for k in NORM_KEYWORDS)
+
+
+# ---------- الحالة (الطلبات اللي اتبعتت قبل كده) ----------
+def load_seen():
+    if SEEN_FILE.exists():
+        try:
+            return json.loads(SEEN_FILE.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    return None  # None = أول تشغيل
+
+
+def save_seen(ids):
+    SEEN_FILE.write_text(json.dumps(ids[-SEEN_LIMIT:], ensure_ascii=False), encoding="utf-8")
+
+
+# ---------- جلب الصفحات ----------
+def get(url):
+    r = requests.get(url, headers=HEADERS, timeout=30)
+    r.raise_for_status()
+    return r.text
+
+
+def list_requests():
+    """بترجّع [(id, title, url)] بالترتيب من الأحدث للأقدم."""
+    soup = BeautifulSoup(get(LIST_URL), "html.parser")
+    found, ids = [], set()
+    for a in soup.find_all("a", href=True):
+        m = REQUEST_HREF.search(a["href"])
+        if not m:
+            continue
+        rid = m.group(1)
+        title = a.get_text(" ", strip=True)
+        if rid in ids or not title:
+            continue
+        ids.add(rid)
+        url = a["href"] if a["href"].startswith("http") else BASE + a["href"]
+        found.append((rid, title, url.split("?")[0]))
+    return found
+
+
+def request_details(url):
+    """بترجّع (العنوان، الوصف) من صفحة الطلب نفسها."""
+    soup = BeautifulSoup(get(url), "html.parser")
+
+    def meta(*names):
+        for n in names:
+            tag = soup.find("meta", attrs={"property": n}) or soup.find("meta", attrs={"name": n})
+            if tag and tag.get("content"):
+                return tag["content"].strip()
+        return ""
+
+    title = meta("og:title") or (soup.h1.get_text(" ", strip=True) if soup.h1 else "")
+    desc = meta("og:description", "description")
+    return title, desc
+
+
+# ---------- تليجرام ----------
+def send_telegram(text, url=None):
+    payload = {
+        "chat_id": CHAT_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if url:
+        payload["reply_markup"] = json.dumps(
+            {"inline_keyboard": [[{"text": "🌐 عرض الطلب في خمسات", "url": url}]]}
+        )
+    r = requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage", data=payload, timeout=30)
+    if not r.ok:
+        print("Telegram error:", r.status_code, r.text, file=sys.stderr)
+    r.raise_for_status()
+
+
+def build_message(title, desc):
+    desc = (desc or "").strip()
+    if len(desc) > 600:
+        desc = desc[:600].rstrip() + "…"
+    msg = f"🆕 <b>{html.escape(title)}</b>"
+    if desc:
+        msg += f"\n\n{html.escape(desc)}"
+    return msg
+
+
+# ---------- التشغيل ----------
+def main():
+    if not TOKEN or not CHAT_ID:
+        sys.exit("لازم تضبط TELEGRAM_TOKEN و TELEGRAM_CHAT_ID")
+
+    seen = load_seen()
+    first_run = seen is None
+    seen = seen or []
+    seen_set = set(seen)
+
+    items = list_requests()
+    if not items:
+        sys.exit("ملقيتش أي طلبات في الصفحة. غالباً الموقع غيّر شكله أو حظر الطلب.")
+
+    new_items = [it for it in items if it[0] not in seen_set]
+
+    # أول تشغيل: نسجّل الموجود كـ "متشاف" من غير ما نبعته، عشان متتغرقش برسايل قديمة
+    if first_run:
+        save_seen([it[0] for it in reversed(items)])
+        send_telegram(
+            "✅ بوت خمسات اشتغل.\n"
+            f"بتابع الكلمات: {html.escape('، '.join(KEYWORDS) or 'الكل')}\n"
+            "أي طلب جديد هيوصلك هنا."
+        )
+        print(f"أول تشغيل: تم تسجيل {len(items)} طلب.")
+        return
+
+    sent = 0
+    # من الأقدم للأحدث عشان الترتيب في تليجرام يبقى صح
+    for rid, title, url in reversed(new_items[:MAX_NEW]):
+        try:
+            full_title, desc = request_details(url)
+        except requests.RequestException as e:
+            print(f"تعذر جلب تفاصيل {url}: {e}", file=sys.stderr)
+            full_title, desc = title, ""
+            time.sleep(1)
+        full_title = full_title or title
+
+        if matches(f"{full_title} {desc} {title}"):
+            send_telegram(build_message(full_title, desc), url)
+            sent += 1
+            time.sleep(1)
+        seen.append(rid)
+
+    # أي طلبات زيادة عن الحد نعتبرها متشافة برضه
+    for rid, _, _ in new_items[MAX_NEW:]:
+        seen.append(rid)
+
+    save_seen(seen)
+    print(f"طلبات جديدة: {len(new_items)} | اتبعت: {sent}")
+
+
+if __name__ == "__main__":
+    main()
