@@ -2,7 +2,9 @@ name: Khamsat Bot
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # كل 10 دقايق (GitHub ممكن يتأخر كام دقيقة)
+    # كل نص ساعة: كل تشغيلة بتفضل ~50 دقيقة وتفحص كل 5 دقايق جواها، فلو GitHub اتأخر في الجدولة التغطية مبتتقطعش.
+    # concurrency تحت بتخلي تشغيلة واحدة بس شغالة والتانية تستنى.
+    - cron: "*/30 * * * *"
   workflow_dispatch:          # تشغيل يدوي من تبويب Actions
     inputs:
       check_ages:
@@ -20,7 +22,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@v4
 
@@ -55,6 +57,9 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHECK_AGES: ${{ inputs.check_ages }}
+          # التشغيلة العادية بتلف ~50 دقيقة؛ وضع الفحص (check_ages) بيعمل فحص واحد بس
+          LOOP_MINUTES: ${{ inputs.check_ages == true && '0' || '50' }}
+          LOOP_INTERVAL: "5"
         run: python bot.py
 
       - name: Save state

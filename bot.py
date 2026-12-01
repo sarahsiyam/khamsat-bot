@@ -9,6 +9,8 @@
   MAX_NEW          أقصى عدد طلبات جديدة تتعالج في التشغيلة، افتراضي 25 (اختياري)
   FAIL_ALERT_AFTER عدد مرات الفشل المتتالية قبل ما يبعتلك تنبيه، افتراضي 3 (اختياري)
   MAX_AGE_HOURS    أقصى عمر للطلب بالساعات، الأقدم منه بيتعدّى. افتراضي 6، و0 = من غير حد (اختياري)
+  LOOP_MINUTES     لو أكبر من 0 التشغيلة الواحدة بتفضل شغالة المدة دي وبتفحص كل LOOP_INTERVAL دقايق (افتراضي 0 = فحص واحد)
+  LOOP_INTERVAL    الفاصل بين كل فحص والتاني بالدقايق داخل التشغيلة، افتراضي 5
   CHECK_AGES       لو true بيطبع عمر كل طلب في القايمة من غير ما يبعت أو يغيّر حاجة (للفحص بس)
 """
 import html
@@ -40,6 +42,8 @@ KEYWORDS = [
 MAX_NEW = int(os.environ.get("MAX_NEW", "25"))
 FAIL_ALERT_AFTER = int(os.environ.get("FAIL_ALERT_AFTER") or "3")
 MAX_AGE_HOURS = float(os.environ.get("MAX_AGE_HOURS") or "6")
+LOOP_MINUTES = float(os.environ.get("LOOP_MINUTES") or "0")
+LOOP_INTERVAL = float(os.environ.get("LOOP_INTERVAL") or "5")
 HEALTH_FILE = Path(__file__).with_name("health.json")
 
 HEADERS = {
@@ -460,13 +464,8 @@ def check_ages():
         print(f"\nنص كارت {rid} (عشان نشوف ليه معرفتش أقراه):\n{snippet}")
 
 
-def main():
-    if os.environ.get("CHECK_AGES", "").strip().lower() in ("1", "true", "yes"):
-        check_ages()
-        return
-    if not TOKEN or not CHAT_ID:
-        sys.exit("لازم تضبط TELEGRAM_TOKEN و TELEGRAM_CHAT_ID")
-
+def one_cycle():
+    """فحص واحد كامل + تحديث عداد الفشل والتنبيهات. بترجّع True لو فشل."""
     health = load_health()
     before = dict(health)
     failed = False
@@ -480,7 +479,7 @@ def main():
         print(f"فشل التشغيل ({health['fails']} متتالي): {reason}", file=sys.stderr)
 
         if health["fails"] >= FAIL_ALERT_AFTER and not health["alerted"]:
-            minutes = health["fails"] * 10
+            minutes = round(health["fails"] * (LOOP_INTERVAL if LOOP_MINUTES > 0 else 10))
             try:
                 send_telegram(
                     "⚠️ <b>بوت خمسات واقف</b>\n\n"
@@ -506,6 +505,39 @@ def main():
 
     if health != before:
         save_health(health)
+    return failed
+
+
+def main():
+    if os.environ.get("CHECK_AGES", "").strip().lower() in ("1", "true", "yes"):
+        check_ages()
+        return
+    if not TOKEN or not CHAT_ID:
+        sys.exit("لازم تضبط TELEGRAM_TOKEN و TELEGRAM_CHAT_ID")
+
+    if LOOP_MINUTES <= 0:
+        if one_cycle():
+            sys.exit(1)
+        return
+
+    # وضع اللوب: التشغيلة بتفضل شغالة LOOP_MINUTES وبتفحص كل LOOP_INTERVAL دقيقة
+    start = time.monotonic()
+    budget = LOOP_MINUTES * 60
+    interval = LOOP_INTERVAL * 60
+    n, failed = 0, False
+    while True:
+        n += 1
+        print(f"\n=== فحص رقم {n} (بعد {(time.monotonic() - start) / 60:.1f} دقيقة) ===")
+        try:
+            failed = one_cycle()
+        except Exception as e:  # noqa: BLE001 - اللوب ميقفش على خطأ غير متوقع
+            failed = True
+            print(f"خطأ غير متوقع: {e}", file=sys.stderr)
+        # مفيش وقت لفحص تاني (محتاجين هامش ~90 ثانية للفحص نفسه)؟ نخرج
+        if time.monotonic() - start + interval + 90 > budget:
+            break
+        time.sleep(interval)
+    print(f"\nخلصت {n} فحص.")
     if failed:
         sys.exit(1)
 
