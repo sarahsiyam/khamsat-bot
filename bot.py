@@ -230,13 +230,27 @@ def _browser_get(url):
     page = _pw["ctx"].new_page()
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        # لو فيه تحدي، نستنى لحد ما المحتوى الحقيقي يظهر
-        for _ in range(15):
-            html_ = page.content()
+        # لو فيه تحدي، نستنى لحد ما المحتوى الحقيقي يظهر.
+        # الصفحة بتتحوّل (navigate) أثناء التحدي فـ page.content() ممكن يرمي خطأ؛ نتجاهله ونعيد المحاولة.
+        html_ = ""
+        for _ in range(25):
+            try:
+                html_ = page.content()
+            except Exception as e:  # noqa: BLE001
+                if "navigating" not in str(e) and "Execution context" not in str(e):
+                    raise
+                page.wait_for_timeout(1000)
+                continue
             if "/community/" in html_ and len(html_) > 5000:
                 return html_
             page.wait_for_timeout(1000)
-        return page.content()
+        if not html_:
+            try:
+                page.wait_for_load_state("load", timeout=10000)
+            except Exception:  # noqa: BLE001
+                pass
+            html_ = page.content()
+        return html_
     finally:
         page.close()
 
@@ -250,7 +264,12 @@ def get(url):
         print(f"requests -> {r.status_code}, {len(r.text)} chars; بحوّل للمتصفح")
     except requests.RequestException as e:
         print(f"requests فشل: {e}; بحوّل للمتصفح")
-    return _browser_get(url)
+    try:
+        return _browser_get(url)
+    except Exception as e:  # noqa: BLE001
+        print(f"المتصفح فشل ({e}); محاولة تانية")
+        time.sleep(3)
+        return _browser_get(url)
 
 
 RAW_HREF = re.compile(r"/community/requests/(\d+)-([^\"'\s<>\\?#]+)")
