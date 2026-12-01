@@ -464,6 +464,36 @@ def check_ages():
         print(f"\nنص كارت {rid} (عشان نشوف ليه معرفتش أقراه):\n{snippet}")
 
 
+def persist_state():
+    """في وضع اللوب على GitHub Actions: نحفظ seen.json و health.json في الريبو بعد كل فحص،
+    عشان لو التشغيلة اتقطعت متتبعتش نفس الطلبات تاني. أي خطأ هنا بيتجاهل."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=khamsat-bot", "-c", "user.email=khamsat-bot@users.noreply.github.com", *args],
+            capture_output=True, text=True, timeout=60,
+        )
+
+    try:
+        files = [f.name for f in (SEEN_FILE, HEALTH_FILE) if f.exists()]
+        if not files:
+            return
+        git("add", *files)
+        if git("diff", "--staged", "--quiet").returncode == 0:
+            return
+        git("commit", "-m", "update seen")
+        r = git("push", "origin", "HEAD:main")
+        if r.returncode != 0:  # لو main اتحرك: نعمل rebase ونحاول تاني
+            git("pull", "--rebase", "origin", "main")
+            r = git("push", "origin", "HEAD:main")
+        print("حفظ الحالة:", "تم" if r.returncode == 0 else f"فشل ({r.stderr.strip()[:150]})")
+    except Exception as e:  # noqa: BLE001
+        print(f"حفظ الحالة فشل: {e}", file=sys.stderr)
+
+
 def one_cycle():
     """فحص واحد كامل + تحديث عداد الفشل والتنبيهات. بترجّع True لو فشل."""
     health = load_health()
@@ -533,6 +563,7 @@ def main():
         except Exception as e:  # noqa: BLE001 - اللوب ميقفش على خطأ غير متوقع
             failed = True
             print(f"خطأ غير متوقع: {e}", file=sys.stderr)
+        persist_state()
         # مفيش وقت لفحص تاني (محتاجين هامش ~90 ثانية للفحص نفسه)؟ نخرج
         if time.monotonic() - start + interval + 90 > budget:
             break
