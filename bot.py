@@ -56,8 +56,8 @@ HEADERS = {
     "Accept-Language": "ar,en;q=0.8",
 }
 
-# رابط الطلب شكله: /community/requests/795448-عنوان-الطلب
-REQUEST_HREF = re.compile(r"/community/requests/(\d+)(?:-|$|/|\?)")
+# رابط الطلب شكله: /requests/612694-عنوان-الطلب (وقبل 23 ديسمبر 2026: /community/requests/...)
+REQUEST_HREF = re.compile(r"/requests/(\d+)(?:-|$|/|\?|#)")
 
 
 # ---------- تطبيع النص العربي عشان المطابقة تكون مرنة ----------
@@ -280,7 +280,7 @@ def get(url):
         return _browser_get(url)
 
 
-RAW_HREF = re.compile(r"/community/requests/(\d+)-([^\"'\s<>\\?#]+)")
+RAW_HREF = re.compile(r"/requests/(\d+)-([^\"'\s<>\\?#]+)")
 
 
 def list_requests():
@@ -305,7 +305,7 @@ def list_requests():
         age = parse_age_hours(text) if text is not None else None
         if age is None:
             UNREAD_CARDS[rid] = (text or "")[:300]
-        found.append((rid, title, url.split("?")[0], age))
+        found.append((rid, title, url.split("?")[0].split("#")[0], age))
 
     # 2) احتياطي: لو الروابط جوه JSON/سكريبت، نلقطها من النص الخام ونطلّع العنوان من الـ slug
     if not found:
@@ -315,30 +315,16 @@ def list_requests():
                 continue
             ids.add(rid)
             title = unquote(slug).replace("-", " ").strip()
-            found.append((rid, title, f"{BASE}/community/requests/{rid}-{slug}", None))
+            found.append((rid, title, f"{BASE}/requests/{rid}-{slug}", None))
         found.sort(key=lambda it: int(it[0]), reverse=True)
 
     if not found:
         # تشخيص: نطبع اللي رجع فعلاً عشان نعرف السبب (حظر، تحدي JavaScript، تغيير شكل)
         title_tag = soup.title.get_text(strip=True) if soup.title else "(no title)"
         print(f"title: {title_tag}")
-        print(f"'/community/requests' occurrences: {page.count('/community/requests')}")
-        print("body start:", re.sub(r"\s+", " ", page[:500]))
+        print(f"'/requests/' occurrences: {page.count('/requests/')}")
+        print("links:", [x["href"][:80] for x in soup.find_all("a", href=True) if "request" in x["href"]][:10])
         DEBUG_PAGE.write_text(page, encoding="utf-8")
-        # ملخص للصفحة في اللوج: الروابط والنص الظاهر
-        print("links:", sorted({x["href"][:80] for x in soup.find_all("a", href=True)})[:60])
-        reqs = [x for x in soup.find_all("a", href=True) if "/requests/" in x["href"]]
-        print("request links:", len(reqs), [x["href"] for x in reqs[:10]])
-        if reqs:
-            node = reqs[0]
-            for _ in range(4):
-                if node.parent is None or len(str(node.parent)) > 4000:
-                    break
-                node = node.parent
-            print("first card:", re.sub(r"\s+", " ", str(node)))
-        for t in soup(["script", "style", "svg"]):
-            t.extract()
-        print("visible text:", re.sub(r"\s+", " ", soup.get_text(" ", strip=True))[:2500])
     return found
 
 
