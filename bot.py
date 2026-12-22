@@ -327,6 +327,15 @@ def list_requests():
         DEBUG_PAGE.write_text(page, encoding="utf-8")
         # ملخص للصفحة في اللوج: الروابط والنص الظاهر
         print("links:", sorted({x["href"][:80] for x in soup.find_all("a", href=True)})[:60])
+        reqs = [x for x in soup.find_all("a", href=True) if "/requests/" in x["href"]]
+        print("request links:", len(reqs), [x["href"] for x in reqs[:10]])
+        if reqs:
+            node = reqs[0]
+            for _ in range(4):
+                if node.parent is None or len(str(node.parent)) > 4000:
+                    break
+                node = node.parent
+            print("first card:", re.sub(r"\s+", " ", str(node)))
         for t in soup(["script", "style", "svg"]):
             t.extract()
         print("visible text:", re.sub(r"\s+", " ", soup.get_text(" ", strip=True))[:2500])
