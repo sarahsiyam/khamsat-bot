@@ -62,6 +62,14 @@ jobs:
           LOOP_INTERVAL: "5"
         run: python bot.py
 
+      - name: Upload debug page
+        if: ${{ always() && hashFiles('debug_page.html') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-page
+          path: debug_page.html
+          retention-days: 7
+
       - name: Save state
         # always(): نحفظ عدد مرات الفشل حتى لو البوت فشل
         if: ${{ always() && steps.telegram-credentials.outputs.configured == 'true' }}

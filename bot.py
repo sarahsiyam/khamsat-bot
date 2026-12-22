@@ -45,6 +45,8 @@ MAX_AGE_HOURS = float(os.environ.get("MAX_AGE_HOURS") or "6")
 LOOP_MINUTES = float(os.environ.get("LOOP_MINUTES") or "0")
 LOOP_INTERVAL = float(os.environ.get("LOOP_INTERVAL") or "5")
 HEALTH_FILE = Path(__file__).with_name("health.json")
+# نسخة من صفحة القايمة لما متلاقيش فيها طلبات (الـ workflow بيرفعها كـ artifact)
+DEBUG_PAGE = Path(__file__).with_name("debug_page.html")
 
 HEADERS = {
     "User-Agent": (
@@ -245,7 +247,9 @@ def _browser_get(url):
                     raise
                 page.wait_for_timeout(1000)
                 continue
-            if "/community/" in html_ and len(html_) > 5000:
+            # صفحة القايمة: نستنى روابط الطلبات نفسها، مش أي محتوى
+            ready = RAW_HREF.search(html_) if url == LIST_URL else "/community/" in html_
+            if ready and len(html_) > 5000:
                 return html_
             page.wait_for_timeout(1000)
         if not html_:
@@ -320,6 +324,7 @@ def list_requests():
         print(f"title: {title_tag}")
         print(f"'/community/requests' occurrences: {page.count('/community/requests')}")
         print("body start:", re.sub(r"\s+", " ", page[:500]))
+        DEBUG_PAGE.write_text(page, encoding="utf-8")
     return found
 
 
