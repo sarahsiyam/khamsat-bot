@@ -325,6 +325,11 @@ def list_requests():
         print(f"'/community/requests' occurrences: {page.count('/community/requests')}")
         print("body start:", re.sub(r"\s+", " ", page[:500]))
         DEBUG_PAGE.write_text(page, encoding="utf-8")
+        # ملخص للصفحة في اللوج: الروابط والنص الظاهر
+        print("links:", sorted({x["href"][:80] for x in soup.find_all("a", href=True)})[:60])
+        for t in soup(["script", "style", "svg"]):
+            t.extract()
+        print("visible text:", re.sub(r"\s+", " ", soup.get_text(" ", strip=True))[:2500])
     return found
 
 
